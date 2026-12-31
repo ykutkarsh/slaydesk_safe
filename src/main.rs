@@ -2,7 +2,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::time::Duration;
 
 use windows::core::{w, HRESULT, IUnknown, Interface, HSTRING, PCWSTR};
@@ -14,10 +14,10 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaSession, IMFMediaSource, IMFStreamDescriptor, IMFTopology, IMFVideoDisplayControl,
     MESessionEnded, MFCreateMediaSession, MFCreateSourceResolver, MFCreateTopology,
     MFCreateTopologyNode, MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup,
-    MFSTARTUP_FULL, MF_EVENT_FLAG_NO_WAIT, MF_OBJECT_INVALID, MF_OBJECT_TYPE,
-    MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE, MF_TOPOLOGY_SOURCESTREAM_NODE,
-    MF_TOPONODE_PRESENTATION_DESCRIPTOR, MF_TOPONODE_SOURCE, MF_TOPONODE_STREAMID,
-    MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
+    MFSTARTUP_FULL, MFVideoNormalizedRect, MF_EVENT_FLAG_NO_WAIT, MF_OBJECT_INVALID,
+    MF_OBJECT_TYPE, MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE,
+    MF_TOPOLOGY_SOURCESTREAM_NODE, MF_TOPONODE_PRESENTATION_DESCRIPTOR, MF_TOPONODE_SOURCE,
+    MF_TOPONODE_STREAMID, MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -165,7 +165,9 @@ unsafe fn configure_display_control(session: &IMFMediaSession, rect: &RECT) {
     }
 
     let display = IMFVideoDisplayControl::from_raw(display_ptr);
-    if let Err(err) = display.SetVideoPosition(None, Some(rect)) {
+    let src_rect: *const MFVideoNormalizedRect = null();
+    let dst_rect: *const RECT = std::ptr::from_ref(rect);
+    if let Err(err) = display.SetVideoPosition(src_rect, dst_rect) {
         log_line(&format!("WARN: SetVideoPosition failed: {err:?}"));
     }
 }
@@ -176,8 +178,7 @@ unsafe fn run_wallpaper(attach: bool, video_path: &str) -> Result<(), String> {
         log_line(&format!("WARN: CoInitializeEx returned {hr_com:?}"));
     }
 
-    MFStartup(MF_VERSION, MFSTARTUP_FULL)
-        .map_err(|e| format!("MFStartup failed: {e:?}"))?;
+    MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup failed: {e:?}"))?;
 
     let result = run_session(attach, video_path);
 
@@ -314,7 +315,9 @@ unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
         let mut selected = BOOL(0);
         let mut sd_opt: Option<IMFStreamDescriptor> = None;
         if let Err(err) = pd.GetStreamDescriptorByIndex(idx, &mut selected, &mut sd_opt) {
-            log_line(&format!("WARN: GetStreamDescriptorByIndex({idx}) failed: {err:?}"));
+            log_line(&format!(
+                "WARN: GetStreamDescriptorByIndex({idx}) failed: {err:?}"
+            ));
             continue;
         }
         let Some(sd) = sd_opt else {
@@ -338,7 +341,9 @@ unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
                 .is_err()
             || topology.AddNode(&src_node).is_err()
         {
-            log_line(&format!("WARN: Failed to configure source node for stream {idx}"));
+            log_line(&format!(
+                "WARN: Failed to configure source node for stream {idx}"
+            ));
             continue;
         }
 
@@ -347,7 +352,9 @@ unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
             continue;
         };
         let Ok(activate) = MFCreateVideoRendererActivate(hwnd) else {
-            log_line(&format!("WARN: MFCreateVideoRendererActivate failed for stream {idx}"));
+            log_line(&format!(
+                "WARN: MFCreateVideoRendererActivate failed for stream {idx}"
+            ));
             continue;
         };
         if out_node.SetObject(&activate).is_err()
@@ -355,7 +362,9 @@ unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
             || topology.AddNode(&out_node).is_err()
             || src_node.ConnectOutput(0, &out_node, 0).is_err()
         {
-            log_line(&format!("WARN: Failed to connect output node for stream {idx}"));
+            log_line(&format!(
+                "WARN: Failed to connect output node for stream {idx}"
+            ));
             continue;
         }
 
@@ -372,7 +381,7 @@ unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
 
     configure_display_control(&session, &rect);
 
-    if let Err(err) = session.Start(None, None) {
+    if let Err(err) = session.Start(null(), null()) {
         log_line(&format!("WARN: session.Start failed: {err:?}"));
     }
 
@@ -391,7 +400,7 @@ unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
 
         if let Ok(event) = session.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
             if event.GetType().unwrap_or_default() == MESessionEnded.0 as u32 {
-                let _ = session.Start(None, None);
+                let _ = session.Start(null(), null());
             }
         }
 
