@@ -14,15 +14,17 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup,
     MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MESessionEnded, MFSTARTUP_FULL,
     MF_OBJECT_INVALID, MF_OBJECT_TYPE, MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE,
-    MF_TOPOLOGY_SOURCESTREAM_NODE, MF_TOPONODE_PRESENTATION_DESCRIPTOR, MF_TOPONODE_SOURCE,
+    MF_TOPOLOGY_SOURCESTREAM_NODE, MF_TOPOLOGY_PRESENTATION_DESCRIPTOR, MF_TOPOLOGY_SOURCE,
     MF_TOPONODE_STREAMID, MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW,
     GetClientRect, PeekMessageW, PostQuitMessage, RegisterClassW, SendMessageTimeoutW, SetParent,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SMTO_NORMAL, SW_SHOW,
-    WM_DESTROY, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, HWND_BOTTOM, MSG, PM_REMOVE, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOW, WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 fn log_line(msg: &str) {
@@ -93,13 +95,13 @@ unsafe extern "system" fn wndproc(
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let mut _attach = false;
+    let mut attach = false;
     let mut video_path: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--attach" => {
-                _attach = true;
+                attach = true;
                 i += 1;
             }
             "--video" => {
@@ -143,8 +145,14 @@ fn main() {
         };
         RegisterClassW(&wc);
 
+        let ex_style = if attach {
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+        } else {
+            WS_EX_TOOLWINDOW
+        };
+
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            ex_style,
             class_name,
             w!("SlayDesk Safe"),
             WS_POPUP,
@@ -159,8 +167,11 @@ fn main() {
         )
         .unwrap();
 
-        if let Some(workerw) = find_workerw() {
-            let _ = SetParent(hwnd, workerw);
+        if attach {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style.0 as isize);
+            if let Some(workerw) = find_workerw() {
+                let _ = SetParent(hwnd, workerw);
+            }
         }
 
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
@@ -179,6 +190,17 @@ fn main() {
         }
         let _ = GetClientRect(hwnd, &mut rect);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        if attach {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
 
         let session: IMFMediaSession = MFCreateMediaSession(None).unwrap();
         let resolver = MFCreateSourceResolver().unwrap();
@@ -224,66 +246,63 @@ fn main() {
                 src_node
                     .SetUnknown(&MF_TOPONODE_STREAM_DESCRIPTOR, &sd)
                     .unwrap();
+                topology.AddNode(&src_node).unwrap();
 
                 let out_node = MFCreateTopologyNode(MF_TOPOLOGY_OUTPUT_NODE).unwrap();
                 let activate = MFCreateVideoRendererActivate(hwnd).unwrap();
                 out_node.SetObject(&activate).unwrap();
                 out_node.SetUINT32(&MF_TOPONODE_STREAMID, 0).unwrap();
-
-                topology.AddNode(&src_node).unwrap();
                 topology.AddNode(&out_node).unwrap();
+
                 src_node.ConnectOutput(0, &out_node, 0).unwrap();
             }
         }
 
         session.SetTopology(0, &topology).unwrap();
-        let start_pos = Default::default();
-        session.Start(std::ptr::null(), &start_pos).unwrap();
-        log_line("Playback started");
+        let display: IMFVideoDisplayControl =
+            MFGetService(&session, &MR_VIDEO_RENDER_SERVICE).unwrap();
+        display.SetVideoPosition(None, Some(&rect)).unwrap();
+        session.Start(None, None).unwrap();
 
-        let mut display: Option<IMFVideoDisplayControl> = None;
         let mut msg = MSG::default();
         loop {
-            let mut did_work = false;
-            while let Ok(event) = session.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)) {
-                did_work = true;
-                if let Ok(t) = event.GetType() {
-                    if t == MESessionEnded.0 as u32 {
-                        let _ = session.Start(std::ptr::null(), &start_pos);
-                    }
-                }
-            }
-            if display.is_none() {
-                let mut ctrl_ptr: *mut std::ffi::c_void = null_mut();
-                if MFGetService(
-                    &session,
-                    &MR_VIDEO_RENDER_SERVICE,
-                    &IMFVideoDisplayControl::IID,
-                    &mut ctrl_ptr,
-                )
-                .is_ok()
-                    && !ctrl_ptr.is_null()
-                {
-                    let ctrl = IMFVideoDisplayControl::from_raw(ctrl_ptr);
-                    let _ = ctrl.SetVideoWindow(hwnd);
-                    let _ = ctrl.SetVideoPosition(std::ptr::null(), &rect);
-                    display = Some(ctrl);
-                }
-            }
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                did_work = true;
-                if msg.message == WM_DESTROY {
-                    let _ = session.Shutdown();
-                    let _ = MFShutdown();
-                    CoUninitialize();
-                    return;
+                if msg.message == 0x0012 {
+                    break;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if !did_work {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+            if msg.message == 0x0012 {
+                break;
             }
+
+            let mut flags = MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0);
+            if let Ok(event) = session.GetEvent(
+                windows::Win32::Media::MediaFoundation::MF_EVENT_FLAG_NO_WAIT,
+                &mut flags,
+            ) {
+                let mut et = 0u32;
+                let _ = event.GetType(&mut et);
+                if et == MESessionEnded.0 as u32 {
+                    let _ = session.Start(None, None);
+                }
+            } else if let Ok(event) = session.GetEvent(1, &mut flags) {
+                let mut et = 0u32;
+                let _ = event.GetType(&mut et);
+                if et == MESessionEnded.0 as u32 {
+                    let _ = session.Start(None, None);
+                }
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(16));
         }
+
+        let _ = session.Close();
+        let _ = session.Shutdown();
+        let _ = source.Shutdown();
+        MFShutdown().unwrap();
+        CoUninitialize();
+        log_line("Exited cleanly");
     }
 }
