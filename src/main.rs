@@ -10,12 +10,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaSession, IMFMediaSource, IMFStreamDescriptor, IMFTopology, IMFVideoDisplayControl,
-    MFCreateMediaSession, MFCreateSourceResolver, MFCreateTopology, MFCreateTopologyNode,
-    MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup,
-    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MESessionEnded, MFSTARTUP_FULL,
-    MF_OBJECT_INVALID, MF_OBJECT_TYPE, MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE,
-    MF_TOPOLOGY_SOURCESTREAM_NODE, MF_TOPOLOGY_PRESENTATION_DESCRIPTOR, MF_TOPOLOGY_SOURCE,
-    MF_TOPONODE_STREAMID, MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
+    MESessionEnded, MFCreateMediaSession, MFCreateSourceResolver, MFCreateTopology,
+    MFCreateTopologyNode, MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup,
+    MFSTARTUP_FULL, MF_EVENT_FLAG_NO_WAIT, MF_OBJECT_INVALID, MF_OBJECT_TYPE,
+    MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE, MF_TOPOLOGY_SOURCESTREAM_NODE,
+    MF_TOPONODE_PRESENTATION_DESCRIPTOR, MF_TOPONODE_SOURCE, MF_TOPONODE_STREAMID,
+    MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -259,10 +259,17 @@ fn main() {
         }
 
         session.SetTopology(0, &topology).unwrap();
-        let display: IMFVideoDisplayControl =
-            MFGetService(&session, &MR_VIDEO_RENDER_SERVICE).unwrap();
-        display.SetVideoPosition(None, Some(&rect)).unwrap();
-        session.Start(None, None).unwrap();
+        let mut display_ptr = null_mut();
+        MFGetService(
+            &session,
+            &MR_VIDEO_RENDER_SERVICE,
+            &IMFVideoDisplayControl::IID,
+            &mut display_ptr,
+        )
+        .unwrap();
+        let display: IMFVideoDisplayControl = Interface::from_raw(display_ptr);
+        display.SetVideoPosition(std::ptr::null(), &rect).unwrap();
+        session.Start(std::ptr::null(), std::ptr::null()).unwrap();
 
         let mut msg = MSG::default();
         loop {
@@ -277,21 +284,9 @@ fn main() {
                 break;
             }
 
-            let mut flags = MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0);
-            if let Ok(event) = session.GetEvent(
-                windows::Win32::Media::MediaFoundation::MF_EVENT_FLAG_NO_WAIT,
-                &mut flags,
-            ) {
-                let mut et = 0u32;
-                let _ = event.GetType(&mut et);
-                if et == MESessionEnded.0 as u32 {
-                    let _ = session.Start(None, None);
-                }
-            } else if let Ok(event) = session.GetEvent(1, &mut flags) {
-                let mut et = 0u32;
-                let _ = event.GetType(&mut et);
-                if et == MESessionEnded.0 as u32 {
-                    let _ = session.Start(None, None);
+            if let Ok(event) = session.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                if event.GetType().unwrap_or_default() == MESessionEnded.0 as u32 {
+                    let _ = session.Start(std::ptr::null(), std::ptr::null());
                 }
             }
 
