@@ -2,35 +2,30 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::time::Duration;
 
-use windows::core::{w, HRESULT, IUnknown, Interface, HSTRING, PCWSTR};
+use windows::core::{w, IUnknown, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Foundation::GUID_NULL;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaSession, IMFMediaSource, IMFStreamDescriptor, IMFTopology, IMFVideoDisplayControl,
-    MESessionEnded, MFCreateMediaSession, MFCreateSourceResolver, MFCreateTopology,
-    MFCreateTopologyNode, MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup,
-    MFSTARTUP_FULL, MFVideoNormalizedRect, MF_EVENT_FLAG_NO_WAIT, MF_OBJECT_INVALID,
-    MF_OBJECT_TYPE, MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE,
-    MF_TOPOLOGY_SOURCESTREAM_NODE, MF_TOPONODE_PRESENTATION_DESCRIPTOR, MF_TOPONODE_SOURCE,
-    MF_TOPONODE_STREAMID, MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
+    MFCreateMediaSession, MFCreateSourceResolver, MFCreateTopology, MFCreateTopologyNode,
+    MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup, MFSTARTUP_FULL,
+    MF_RESOLUTION_MEDIASOURCE, MF_TOPOLOGY_OUTPUT_NODE, MF_TOPOLOGY_SOURCESTREAM_NODE,
+    MF_TOPONODE_PRESENTATION_DESCRIPTOR, MF_TOPONODE_SOURCE, MF_TOPONODE_STREAMID,
+    MF_TOPONODE_STREAM_DESCRIPTOR, MF_VERSION, MR_VIDEO_RENDER_SERVICE,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW,
     GetClientRect, PeekMessageW, PostQuitMessage, RegisterClassW, SendMessageTimeoutW, SetParent,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, HWND_BOTTOM, MSG, PM_REMOVE, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_SHOW, WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_POPUP, WS_VISIBLE,
+    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_BOTTOM, MSG,
+    PM_REMOVE, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, WM_DESTROY,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 struct CliArgs {
     attach: bool,
@@ -38,85 +33,51 @@ struct CliArgs {
 }
 
 fn log_line(msg: &str) {
-    let exe_dir = env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| Path::new(".").to_path_buf());
-    let log_path = exe_dir.join("livewall.log");
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
-        let _ = writeln!(f, "{msg}");
+    println!("{msg}");
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("livewall.log")
+    {
+        let _ = writeln!(file, "{msg}");
     }
 }
 
 fn parse_args() -> CliArgs {
     let args: Vec<String> = env::args().collect();
-    let mut attach = true;
-    let mut video_path: Option<String> = None;
+    let mut attach = false;
+    let mut video_path = None;
     let mut i = 1;
+
     while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
+        match args[i].as_str() {
             "--attach" => {
                 attach = true;
                 i += 1;
             }
-            "--no-attach" => {
-                attach = false;
-                i += 1;
-            }
-            "--video" => {
-                if i + 1 < args.len() {
-                    video_path = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    log_line("ERROR: Missing value for --video");
-                    return CliArgs {
-                        attach,
-                        video_path: None,
-                    };
-                }
+            "--video" if i + 1 < args.len() => {
+                video_path = Some(args[i + 1].clone());
+                i += 2;
             }
             arg if !arg.starts_with('-') && video_path.is_none() => {
                 video_path = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
-            }
+            _ => i += 1,
         }
     }
 
     CliArgs { attach, video_path }
 }
 
-unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if let Ok(shell_dll) = FindWindowExW(hwnd, None, w!("SHELLDLL_DefView"), PCWSTR::null()) {
-        if !shell_dll.is_invalid() && !shell_dll.0.is_null() {
-            log_line(&format!(
-                "INFO: SHELLDLL_DefView {:?} found under parent {:?}",
-                shell_dll.0, hwnd.0
-            ));
-            let workerw_ptr = lparam.0 as *mut HWND;
-            match FindWindowExW(None, hwnd, w!("WorkerW"), PCWSTR::null()) {
-                Ok(next_workerw) if !next_workerw.is_invalid() && !next_workerw.0.is_null() => {
-                    log_line(&format!(
-                        "INFO: Found sibling WorkerW {:?} after {:?}",
-                        next_workerw.0, hwnd.0
-                    ));
-                    *workerw_ptr = next_workerw;
+unsafe extern "system" fn enum_workerw_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if let Ok(shell) = FindWindowExW(hwnd, None, w!("SHELLDLL_DefView"), PCWSTR::null()) {
+        if !shell.is_invalid() && !shell.0.is_null() {
+            if let Ok(workerw) = FindWindowExW(None, hwnd, w!("WorkerW"), PCWSTR::null()) {
+                if !workerw.is_invalid() && !workerw.0.is_null() {
+                    let out = lparam.0 as *mut HWND;
+                    *out = workerw;
                     return BOOL(0);
-                }
-                Ok(_) => {
-                    log_line(&format!(
-                        "INFO: Sibling WorkerW after {:?} returned null handle",
-                        hwnd.0
-                    ));
-                }
-                Err(err) => {
-                    log_line(&format!(
-                        "INFO: No sibling WorkerW after {:?}: {err:?}",
-                        hwnd.0
-                    ));
                 }
             }
         }
@@ -125,394 +86,236 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
 }
 
 unsafe fn find_workerw() -> Option<HWND> {
-    let progman = match FindWindowW(w!("Progman"), PCWSTR::null()) {
-        Ok(hwnd) if !hwnd.is_invalid() && !hwnd.0.is_null() => {
-            log_line(&format!("INFO: Progman found: {:?}", hwnd.0));
-            hwnd
-        }
-        Ok(_) => {
-            log_line("WARN: FindWindowW(Progman) returned null handle");
-            return None;
-        }
-        Err(err) => {
-            log_line(&format!("WARN: Progman not found: {err:?}"));
-            return None;
-        }
-    };
+    let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok()?;
+    if progman.is_invalid() || progman.0.is_null() {
+        return None;
+    }
 
-    let res1 = SendMessageTimeoutW(
-        progman,
-        0x052C,
-        WPARAM(0x0000_000D),
-        LPARAM(1),
-        SMTO_NORMAL,
-        1000,
-        None,
-    );
-    let res2 = SendMessageTimeoutW(
+    let mut result = 0usize;
+    let _ = SendMessageTimeoutW(
         progman,
         0x052C,
         WPARAM(0),
         LPARAM(0),
         SMTO_NORMAL,
         1000,
-        None,
+        Some(&mut result),
     );
-    log_line(&format!(
-        "INFO: Sent 0x052C to Progman {:?} (res1={}, res2={})",
-        progman.0, res1.0, res2.0
-    ));
 
-    match FindWindowExW(progman, None, w!("SHELLDLL_DefView"), PCWSTR::null()) {
-        Ok(defview) if !defview.is_invalid() && !defview.0.is_null() => {
-            log_line(&format!(
-                "INFO: SHELLDLL_DefView {:?} found directly under Progman {:?}",
-                defview.0, progman.0
-            ));
-        }
-        Ok(_) => {
-            log_line("INFO: SHELLDLL_DefView under Progman returned null handle");
-        }
-        Err(err) => {
-            log_line(&format!(
-                "INFO: SHELLDLL_DefView not directly under Progman: {err:?}"
-            ));
-        }
-    }
-
-    let mut workerw = HWND::default();
+    let mut workerw = HWND(null_mut());
     let _ = EnumWindows(
-        Some(enum_windows_proc),
+        Some(enum_workerw_proc),
         LPARAM(&mut workerw as *mut HWND as isize),
     );
+
     if !workerw.is_invalid() && !workerw.0.is_null() {
-        log_line(&format!(
-            "INFO: Using sibling WorkerW from EnumWindows: {:?}",
-            workerw.0
-        ));
-        return Some(workerw);
+        Some(workerw)
+    } else {
+        None
     }
-
-    match FindWindowExW(progman, None, w!("WorkerW"), PCWSTR::null()) {
-        Ok(progman_worker) if !progman_worker.is_invalid() && !progman_worker.0.is_null() => {
-            log_line(&format!(
-                "INFO: Using Progman child WorkerW: {:?}",
-                progman_worker.0
-            ));
-            return Some(progman_worker);
-        }
-        Ok(_) => {
-            log_line("INFO: Progman child WorkerW returned null handle");
-        }
-        Err(err) => {
-            log_line(&format!(
-                "INFO: No WorkerW child found under Progman: {err:?}"
-            ));
-        }
-    }
-
-    let mut fallback = HWND::default();
-    let mut current = HWND::default();
-    let mut count = 0usize;
-    loop {
-        match FindWindowExW(None, current, w!("WorkerW"), PCWSTR::null()) {
-            Ok(w) if !w.is_invalid() && !w.0.is_null() => {
-                count += 1;
-                fallback = w;
-                current = w;
-            }
-            _ => break,
-        }
-    }
-    if !fallback.is_invalid() && !fallback.0.is_null() {
-        log_line(&format!(
-            "INFO: Using top-level fallback WorkerW {:?} (saw {count} WorkerW windows)",
-            fallback.0
-        ));
-        return Some(fallback);
-    }
-
-    log_line("WARN: No WorkerW window found via EnumWindows, Progman, or top-level search");
-    None
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_DESTROY {
-        PostQuitMessage(0);
-        return LRESULT(0);
+    match msg {
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-unsafe fn configure_display_control(session: &IMFMediaSession, rect: &RECT) {
-    let mut ctrl: Option<IMFVideoDisplayControl> = None;
-    for _ in 0..30 {
-        let mut raw: *mut core::ffi::c_void = null_mut();
-        if MFGetService(
-            session,
-            &MR_VIDEO_RENDER_SERVICE,
-            &IMFVideoDisplayControl::IID,
-            &mut raw,
-        )
-        .is_ok()
-            && !raw.is_null()
-        {
-            ctrl = Some(IMFVideoDisplayControl::from_raw(raw));
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
+unsafe fn try_configure_evr(session: &IMFMediaSession, rect: &RECT) {
+    let mut display_ptr: *mut std::ffi::c_void = null_mut();
+    let hr = MFGetService(
+        session,
+        &MR_VIDEO_RENDER_SERVICE,
+        &IMFVideoDisplayControl::IID,
+        &mut display_ptr,
+    );
+    if hr.is_err() || display_ptr.is_null() {
+        log_line("INFO: IMFVideoDisplayControl unavailable; continuing without EVR rect override");
+        return;
     }
-    if let Some(display) = ctrl {
-        let src = MFVideoNormalizedRect {
-            left: 0.0,
-            top: 0.0,
-            right: 1.0,
-            bottom: 1.0,
+
+    let display = IMFVideoDisplayControl::from_raw(display_ptr);
+    if let Err(err) = display.SetVideoPosition(null_mut(), rect) {
+        log_line(&format!("INFO: SetVideoPosition skipped: {err:?}"));
+    }
+}
+
+unsafe fn run_session(attach: bool, video_path: &str) -> Result<(), String> {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup failed: {e:?}"))?;
+
+    let outcome = (|| -> Result<(), String> {
+        let class_name = w!("SlayDeskSafeWnd");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: HINSTANCE(null_mut()),
+            lpszClassName: class_name,
+            ..Default::default()
         };
-        let _ = display.SetVideoPosition(Some(&src), Some(rect));
-    }
-}
+        let _ = RegisterClassW(&wc);
 
-unsafe fn build_topology(video_path: &str, hwnd: HWND) -> windows::core::Result<IMFTopology> {
-    let resolver = MFCreateSourceResolver()?;
-    let url = HSTRING::from(video_path);
-    let mut obj_type = MF_OBJECT_INVALID;
-    let mut unknown: Option<IUnknown> = None;
-    resolver.CreateObjectFromURL(
-        &url,
-        MF_RESOLUTION_MEDIASOURCE.0 as u32,
-        None,
-        &mut obj_type,
-        &mut unknown,
-    )?;
-    if obj_type == MF_OBJECT_INVALID {
-        return Err(windows::core::Error::from(HRESULT(-1)));
-    }
-    let source: IMFMediaSource = unknown
-        .ok_or_else(|| windows::core::Error::from(HRESULT(-1)))?
-        .cast()?;
+        let ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let hwnd = CreateWindowExW(
+            ex_style,
+            class_name,
+            w!("SlayDesk Safe"),
+            WS_POPUP,
+            0,
+            0,
+            1920,
+            1080,
+            None,
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW failed: {e:?}"))?;
 
-    let pd = source.CreatePresentationDescriptor()?;
-    let stream_count = pd.GetStreamDescriptorCount()?;
-    let topology = MFCreateTopology()?;
-
-    for i in 0..stream_count {
-        let mut selected = BOOL(0);
-        let mut sd_opt: Option<IMFStreamDescriptor> = None;
-        pd.GetStreamDescriptorByIndex(i, &mut selected, &mut sd_opt)?;
-        if !selected.as_bool() {
-            continue;
-        }
-        let sd = sd_opt.ok_or_else(|| windows::core::Error::from(HRESULT(-1)))?;
-        let handler = sd.GetMediaTypeHandler()?;
-        let major = handler.GetMajorType()?;
-
-        let source_node = MFCreateTopologyNode(MF_TOPOLOGY_SOURCESTREAM_NODE)?;
-        source_node.SetUnknown(&MF_TOPONODE_SOURCE, &source)?;
-        source_node.SetUnknown(&MF_TOPONODE_PRESENTATION_DESCRIPTOR, &pd)?;
-        source_node.SetUnknown(&MF_TOPONODE_STREAM_DESCRIPTOR, &sd)?;
-
-        let output_node = MFCreateTopologyNode(MF_TOPOLOGY_OUTPUT_NODE)?;
-        let major_str = format!("{major:?}");
-        if major_str.contains("73646976") || major_str.contains("Video") {
-            let activate = MFCreateVideoRendererActivate(hwnd)?;
-            output_node.SetObject(&activate)?;
-        } else {
-            let _ = output_node.SetUINT32(&MF_TOPONODE_STREAMID, 0);
-            continue;
-        }
-
-        topology.AddNode(&source_node)?;
-        topology.AddNode(&output_node)?;
-        source_node.ConnectOutput(0, &output_node, 0)?;
-    }
-
-    Ok(topology)
-}
-
-unsafe fn run_session(video_path: &str, attach: bool) -> Result<(), String> {
-    log_line(&format!(
-        "INFO: Starting wallpaper video={video_path}, attach={attach}"
-    ));
-
-    let hmodule = GetModuleHandleW(PCWSTR::null()).map_err(|e| format!("GetModuleHandleW: {e:?}"))?;
-    let hinstance = HINSTANCE(hmodule.0);
-    let class_name = w!("SlayDeskLiveWallWindow");
-
-    let wc = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(wndproc),
-        hInstance: hinstance,
-        lpszClassName: class_name,
-        ..Default::default()
-    };
-    let _ = RegisterClassW(&wc);
-
-    let mut target_w = 1920;
-    let mut target_h = 1080;
-    let mut parent = HWND::default();
-
-    if attach {
-        if let Some(workerw) = find_workerw() {
-            parent = workerw;
-            let mut r = RECT::default();
-            if GetClientRect(workerw, &mut r).is_ok() {
-                target_w = (r.right - r.left).max(1);
-                target_h = (r.bottom - r.top).max(1);
+        if attach {
+            match find_workerw() {
+                Some(workerw) => {
+                    let _ = SetParent(hwnd, workerw);
+                    log_line("INFO: Attached to WorkerW");
+                }
+                None => log_line("INFO: WorkerW not found; running borderless non-activating window"),
             }
-            log_line(&format!("INFO: Attached target WorkerW ({target_w}x{target_h})"));
-        } else {
-            log_line("WARN: WorkerW not found, running unattached fallback");
         }
-    }
 
-    if parent.0.is_null() {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let monitor = MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
         if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-            target_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
-            target_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1);
+            rect = mi.rcMonitor;
         }
-    }
+        let _ = GetClientRect(hwnd, &mut rect);
+        let _ = ShowWindow(hwnd, SW_SHOW);
 
-    let ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-    let hwnd = CreateWindowExW(
-        ex_style,
-        class_name,
-        w!("SlayDesk LiveWall"),
-        WS_POPUP | WS_VISIBLE,
-        0,
-        0,
-        target_w,
-        target_h,
-        None,
-        None,
-        hinstance,
-        None,
-    )
-    .map_err(|e| format!("CreateWindowExW: {e:?}"))?;
+        if attach {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                (rect.right - rect.left).max(1),
+                (rect.bottom - rect.top).max(1),
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
 
-    if !parent.0.is_null() {
-        let _ = SetParent(hwnd, parent);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_BOTTOM,
-            0,
-            0,
-            target_w,
-            target_h,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        let session: IMFMediaSession =
+            MFCreateMediaSession(None).map_err(|e| format!("MFCreateMediaSession failed: {e:?}"))?;
+        let resolver = MFCreateSourceResolver()
+            .map_err(|e| format!("MFCreateSourceResolver failed: {e:?}"))?;
+
+        let hpath = HSTRING::from(video_path);
+        let mut obj_type = 0u32;
+        let mut source_unk: Option<IUnknown> = None;
+
+        let hr_resolve = resolver.CreateObjectFromURL(
+            PCWSTR(hpath.as_ptr()),
+            MF_RESOLUTION_MEDIASOURCE.0 as u32,
+            None,
+            &mut obj_type as *mut _ as *mut _,
+            &mut source_unk,
         );
-    } else {
-        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style.0 as isize);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_BOTTOM,
-            0,
-            0,
-            target_w,
-            target_h,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-        );
-    }
-    let _ = ShowWindow(hwnd, SW_SHOW);
-
-    let co_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    if co_hr.is_err() {
-        return Err(format!("CoInitializeEx failed: {co_hr:?}"));
-    }
-
-    let mf_res = MFStartup(MF_VERSION, MFSTARTUP_FULL);
-    if let Err(err) = mf_res {
-        CoUninitialize();
-        return Err(format!("MFStartup failed: {err:?}"));
-    }
-
-    let session = match MFCreateMediaSession(None) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = MFShutdown();
-            CoUninitialize();
-            return Err(format!("MFCreateMediaSession failed: {err:?}"));
-        }
-    };
-
-    let topology = match build_topology(video_path, hwnd) {
-        Ok(t) => t,
-        Err(err) => {
-            let _ = session.Shutdown();
-            let _ = MFShutdown();
-            CoUninitialize();
-            return Err(format!("build_topology failed: {err:?}"));
-        }
-    };
-
-    if let Err(err) = session.SetTopology(0, &topology) {
-        let _ = session.Shutdown();
-        let _ = MFShutdown();
-        CoUninitialize();
-        return Err(format!("SetTopology failed: {err:?}"));
-    }
-
-    let mut rect = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rect);
-    configure_display_control(&session, &rect);
-
-    if let Err(err) = session.Start(&GUID_NULL, &PROPVARIANT::default()) {
-        let _ = session.Shutdown();
-        let _ = MFShutdown();
-        CoUninitialize();
-        return Err(format!("session.Start failed: {err:?}"));
-    }
-
-    log_line("INFO: MediaFoundation playback started");
-
-    let mut msg = MSG::default();
-    loop {
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            if msg.message == WM_DESTROY {
-                let _ = session.Shutdown();
-                let _ = MFShutdown();
-                CoUninitialize();
-                return Ok(());
-            }
-            let _ = TranslateMessage(&msg);
-            let _ = DispatchMessageW(&msg);
+        if let Err(err) = hr_resolve {
+            log_line(&format!("WARN: CreateObjectFromURL failed: {err:?}; keeping window alive"));
         }
 
-        if let Ok(event) = session.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
-            if let Ok(etype) = event.GetType() {
-                if etype == MESessionEnded.0 as u32 {
-                    let _ = session.Start(&GUID_NULL, &PROPVARIANT::default());
+        if let Some(unk) = source_unk {
+            if let Ok(source) = unk.cast::<IMFMediaSource>() {
+                if let Ok(pd) = source.CreatePresentationDescriptor() {
+                    let count = pd.GetStreamDescriptorCount().unwrap_or(0);
+                    if let Ok(topology) = MFCreateTopology() {
+                        for idx in 0..count {
+                            let mut selected = BOOL(0);
+                            let mut sd: Option<IMFStreamDescriptor> = None;
+                            if pd.GetStreamDescriptorByIndex(idx, &mut selected, &mut sd).is_err()
+                                || !selected.as_bool()
+                            {
+                                continue;
+                            }
+                            let Some(sd) = sd else { continue };
+
+                            let Ok(src_node) = MFCreateTopologyNode(MF_TOPOLOGY_SOURCESTREAM_NODE)
+                            else {
+                                continue;
+                            };
+                            let Ok(out_node) = MFCreateTopologyNode(MF_TOPOLOGY_OUTPUT_NODE) else {
+                                continue;
+                            };
+                            let Ok(activate) = MFCreateVideoRendererActivate(hwnd) else {
+                                continue;
+                            };
+
+                            let _ = src_node.SetUnknown(&MF_TOPONODE_SOURCE, &source);
+                            let _ = src_node.SetUnknown(&MF_TOPONODE_PRESENTATION_DESCRIPTOR, &pd);
+                            let _ = src_node.SetUnknown(&MF_TOPONODE_STREAM_DESCRIPTOR, &sd);
+                            let _ = out_node.SetObject(&activate);
+                            let _ = out_node.SetUINT32(&MF_TOPONODE_STREAMID, 0);
+                            let _ = topology.AddNode(&src_node);
+                            let _ = topology.AddNode(&out_node);
+                            let _ = src_node.ConnectOutput(0, &out_node, 0);
+                        }
+                        let _ = session.SetTopology(0, &topology);
+                    }
                 }
+                try_configure_evr(&session, &rect);
+                let _ = source.Shutdown();
             }
         }
 
-        std::thread::sleep(Duration::from_millis(16));
-    }
+        let mut msg = MSG::default();
+        loop {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == 0x0012 {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if msg.message == 0x0012 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+
+        let _ = session.Close();
+        let _ = session.Shutdown();
+        Ok(())
+    })();
+
+    let _ = MFShutdown();
+    CoUninitialize();
+    outcome
 }
 
 fn main() {
     let cli = parse_args();
     let Some(video_path) = cli.video_path else {
-        log_line("ERROR: No video path provided");
-        eprintln!("Usage: slaydesk_livewall.exe --video <path> [--attach | --no-attach]");
-        std::process::exit(1);
+        eprintln!("Usage: slaydesk_safe [--attach] --video <video_path>");
+        return;
     };
 
     if !Path::new(&video_path).exists() {
-        log_line(&format!("ERROR: Video file does not exist: {video_path}"));
-        eprintln!("Video file does not exist: {video_path}");
-        std::process::exit(1);
+        eprintln!("Video file not found: {video_path}");
+        return;
     }
 
-    let result = unsafe { run_session(&video_path, cli.attach) };
-    if let Err(err) = result {
+    if let Err(err) = unsafe { run_session(cli.attach, &video_path) } {
         log_line(&format!("ERROR: {err}"));
-        eprintln!("{err}");
-        std::process::exit(1);
     }
 }
