@@ -20,9 +20,11 @@ fn log_line(msg: &str) {
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let shell = FindWindowExW(hwnd, HWND(null_mut()), w!("SHELLDLL_DefView"), PCWSTR::null());
+    let shell = FindWindowExW(hwnd, HWND(null_mut()), w!("SHELLDLL_DefView"), PCWSTR::null())
+        .unwrap_or(HWND(null_mut()));
     if shell.0 != null_mut() {
-        let worker = FindWindowExW(HWND(null_mut()), hwnd, w!("WorkerW"), PCWSTR::null());
+        let worker = FindWindowExW(HWND(null_mut()), hwnd, w!("WorkerW"), PCWSTR::null())
+            .unwrap_or(HWND(null_mut()));
         if worker.0 != null_mut() {
             *(lparam.0 as *mut isize) = worker.0 as isize;
             return BOOL(0);
@@ -97,7 +99,7 @@ fn main() {
                 let mut res: usize = 0;
                 let _ = SendMessageTimeoutW(progman, 0x052C, WPARAM(0), LPARAM(0), SMTO_NORMAL, 1000, Some(&mut res));
                 let mut worker_raw: isize = 0;
-                let _ = EnumWindows(Some(enum_windows_proc), LPARAM(&mut worker_raw));
+                let _ = EnumWindows(Some(enum_windows_proc), LPARAM(&mut worker_raw as *mut isize as isize));
                 let target = if worker_raw != 0 {
                     log_line(&format!("Found WorkerW={:x}", worker_raw));
                     HWND(worker_raw as *mut _)
