@@ -129,7 +129,6 @@ fn main() {
         eprintln!("Video file not found: {video_path}");
         return;
     }
-
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
@@ -245,7 +244,9 @@ fn main() {
         let mut display: Option<IMFVideoDisplayControl> = None;
         let mut msg = MSG::default();
         loop {
-            if let Ok(event) = session.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) {
+            let mut did_work = false;
+            while let Ok(event) = session.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)) {
+                did_work = true;
                 if let Ok(t) = event.GetType() {
                     if t == MESessionEnded.0 as u32 {
                         let _ = session.Start(std::ptr::null(), &start_pos);
@@ -270,6 +271,7 @@ fn main() {
                 }
             }
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                did_work = true;
                 if msg.message == WM_DESTROY {
                     let _ = session.Shutdown();
                     let _ = MFShutdown();
@@ -278,6 +280,9 @@ fn main() {
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            }
+            if !did_work {
+                std::thread::sleep(std::time::Duration::from_millis(16));
             }
         }
     }
