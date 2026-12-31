@@ -260,15 +260,14 @@ fn main() {
 
         session.SetTopology(0, &topology).unwrap();
         let mut display_ptr = null_mut();
-        MFGetService(
-            &session,
-            &MR_VIDEO_RENDER_SERVICE,
-            &IMFVideoDisplayControl::IID,
-            &mut display_ptr,
-        )
-        .unwrap();
-        let display: IMFVideoDisplayControl = Interface::from_raw(display_ptr);
-        display.SetVideoPosition(std::ptr::null(), &rect).unwrap();
+        if let Err(e) = MFGetService(&session, &MR_VIDEO_RENDER_SERVICE, &IMFVideoDisplayControl::IID, &mut display_ptr) {
+log_line(&format!("MFGetService failed: {:?}", e));
+} else if !display_ptr.is_null() {
+let display: IMFVideoDisplayControl = Interface::from_raw(display_ptr);
+if let Err(e) = display.SetVideoPosition(std::ptr::null(), &rect) {
+log_line(&format!("SetVideoPosition failed: {:?}", e));
+}
+}
         session.Start(std::ptr::null(), std::ptr::null()).unwrap();
 
         let mut msg = MSG::default();
