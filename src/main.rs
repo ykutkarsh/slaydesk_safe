@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaSession, IMFMediaSource, IMFTopology, IMFVideoDisplayControl,
+    IMFMediaSession, IMFMediaSource, IMFStreamDescriptor, IMFTopology, IMFVideoDisplayControl,
     MFCreateMediaSession, MFCreateSourceResolver, MFCreateTopology, MFCreateTopologyNode,
     MFCreateVideoRendererActivate, MFGetService, MFShutdown, MFStartup,
     MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MESessionEnded, MFSTARTUP_FULL,
@@ -181,13 +181,14 @@ fn main() {
         let source: IMFMediaSource = source_unk.cast().unwrap();
 
         let pd = source.CreatePresentationDescriptor().unwrap();
-        let mut stream_count = 0u32;
-        pd.GetStreamDescriptorCount(&mut stream_count).unwrap();
+        let stream_count = pd.GetStreamDescriptorCount().unwrap();
 
         let topology: IMFTopology = MFCreateTopology().unwrap();
         for i in 0..stream_count {
             let mut selected = BOOL(0);
-            let sd = pd.GetStreamDescriptorByIndex(i, &mut selected).unwrap();
+            let mut sd: Option<IMFStreamDescriptor> = None;
+            pd.GetStreamDescriptorByIndex(i, &mut selected, &mut sd).unwrap();
+            let sd = sd.unwrap();
             if selected.as_bool() {
                 let src_node = MFCreateTopologyNode(MF_TOPOLOGY_SOURCESTREAM_NODE).unwrap();
                 src_node.SetUnknown(&MF_TOPONODE_SOURCE, &source).unwrap();
@@ -211,7 +212,7 @@ fn main() {
 
         session.SetTopology(0, &topology).unwrap();
         let start_pos = Default::default();
-        session.Start(None, &start_pos).unwrap();
+        session.Start(std::ptr::null(), &start_pos).unwrap();
         log_line("Playback started");
 
         let mut display: Option<IMFVideoDisplayControl> = None;
@@ -220,7 +221,7 @@ fn main() {
             if let Ok(event) = session.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) {
                 if let Ok(t) = event.GetType() {
                     if t == MESessionEnded.0 as u32 {
-                        let _ = session.Start(None, &start_pos);
+                        let _ = session.Start(std::ptr::null(), &start_pos);
                     }
                 }
             }
