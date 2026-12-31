@@ -37,19 +37,23 @@ fn log_line(msg: &str) {
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let shell_dll = FindWindowExW(hwnd, None, w!("SHELLDLL_DefView"), PCWSTR::null());
-    if !shell_dll.is_invalid() && shell_dll.0 != null_mut() {
-        let workerw_ptr = lparam.0 as *mut HWND;
-        let next_workerw = FindWindowExW(None, hwnd, w!("WorkerW"), PCWSTR::null());
-        if !next_workerw.is_invalid() && next_workerw.0 != null_mut() {
-            *workerw_ptr = next_workerw;
+    if let Ok(shell_dll) = FindWindowExW(hwnd, None, w!("SHELLDLL_DefView"), PCWSTR::null()) {
+        if !shell_dll.is_invalid() && shell_dll.0 != null_mut() {
+            let workerw_ptr = lparam.0 as *mut HWND;
+            if let Ok(next_workerw) = FindWindowExW(None, hwnd, w!("WorkerW"), PCWSTR::null()) {
+                if !next_workerw.is_invalid() && next_workerw.0 != null_mut() {
+                    *workerw_ptr = next_workerw;
+                }
+            }
         }
     }
     BOOL(1)
 }
 
 unsafe fn find_workerw() -> Option<HWND> {
-    let progman = FindWindowW(w!("Progman"), PCWSTR::null());
+    let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) else {
+        return None;
+    };
     if progman.is_invalid() || progman.0 == null_mut() {
         return None;
     }
@@ -126,7 +130,8 @@ fn main() {
             None,
             None,
             None,
-        );
+        )
+        .unwrap();
 
         if let Some(workerw) = find_workerw() {
             let _ = SetParent(hwnd, workerw);
