@@ -1,0 +1,29 @@
+name: Build slaydesk_safe (Windows)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust (MSVC toolchain)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Upload slaydesk_safe.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: slaydesk_safe-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/slaydesk_safe.exe
+          if-no-files-found: error
