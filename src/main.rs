@@ -93,11 +93,38 @@ unsafe extern "system" fn wndproc(
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 2 {
-        eprintln!("Usage: slaydesk_safe <video_path>");
-        return;
+    let mut _attach = false;
+    let mut video_path: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--attach" => {
+                _attach = true;
+                i += 1;
+            }
+            "--video" => {
+                if i + 1 < args.len() {
+                    video_path = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    eprintln!("Missing value for --video");
+                    return;
+                }
+            }
+            arg if !arg.starts_with('-') && video_path.is_none() => {
+                video_path = Some(arg.to_string());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
     }
-    let video_path = &args[1];
+    let Some(video_path) = video_path else {
+        eprintln!("Usage: slaydesk_safe [--attach] --video <video_path>");
+        return;
+    };
+    let video_path = &video_path;
     if !Path::new(video_path).exists() {
         eprintln!("Video file not found: {video_path}");
         return;
